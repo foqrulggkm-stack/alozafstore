@@ -1,0 +1,172 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'foqrulggkm@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAppItem(data) {
+      return data.keys().hasAll(['name', 'category', 'installUrl', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly([
+          'name', 'category', 'installUrl', 'iconUrl', 'description',
+          'badge', 'rating', 'version', 'developer',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.category is string && data.category in ['Games', 'Tools']
+        && data.installUrl is string && data.installUrl.size() >= 8 && data.installUrl.size() <= 500
+        && data.installUrl.matches('^https?://.+')
+        && (!('iconUrl' in data) || (data.iconUrl is string && data.iconUrl.size() <= 500))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('badge' in data) || (data.badge is string && data.badge in ['', 'Featured', 'Editor\'s Choice', 'Popular', 'New']))
+        && (!('rating' in data) || (data.rating is number && data.rating >= 1 && data.rating <= 5))
+        && (!('version' in data) || (data.version is string && data.version.size() <= 24))
+        && (!('developer' in data) || (data.developer is string && data.developer.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll([
+          'siteName', 'heroTitle', 'heroSubtitle',
+          'promoBannerEnabled', 'promoBannerText',
+          'accentTheme', 'visualStyle',
+          'featuredSectionTitle', 'gamesSectionTitle', 'toolsSectionTitle',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'siteName', 'heroTitle', 'heroSubtitle',
+          'promoBannerEnabled', 'promoBannerText',
+          'accentTheme', 'visualStyle',
+          'featuredSectionTitle', 'gamesSectionTitle', 'toolsSectionTitle',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 60
+        && data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 140
+        && data.heroSubtitle is string && data.heroSubtitle.size() <= 320
+        && data.promoBannerEnabled is bool
+        && data.promoBannerText is string && data.promoBannerText.size() <= 160
+        && data.accentTheme is string && data.accentTheme in ['cobalt', 'emerald', 'crimson', 'obsidian', 'amber']
+        && data.visualStyle is string && data.visualStyle in ['light', 'dark']
+        && data.featuredSectionTitle is string && data.featuredSectionTitle.size() >= 1 && data.featuredSectionTitle.size() <= 80
+        && data.gamesSectionTitle is string && data.gamesSectionTitle.size() >= 1 && data.gamesSectionTitle.size() <= 80
+        && data.toolsSectionTitle is string && data.toolsSectionTitle.size() >= 1 && data.toolsSectionTitle.size() <= 80
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80))
+        && data.role is string && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Match Blocks ---
+
+    // Public catalog of apps & games; only verified admins can mutate
+    match /apps/{appId} {
+      allow get: if isValidId(appId);
+      allow list: if resource.data.category in ['Games', 'Tools'];
+
+      allow create: if isAdmin()
+        && isValidId(appId)
+        && isValidAppItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(appId)
+        && isValidAppItem(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'installUrl', 'iconUrl', 'description',
+          'badge', 'rating', 'version', 'developer', 'updatedAt', 'updatedBy'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(appId);
+    }
+
+    // Public storefront branding & theme singleton ('main')
+    match /siteSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'main';
+
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'main'
+        && isValidSiteSettings(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'main'
+        && isValidSiteSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'siteName', 'heroTitle', 'heroSubtitle',
+          'promoBannerEnabled', 'promoBannerText',
+          'accentTheme', 'visualStyle',
+          'featuredSectionTitle', 'gamesSectionTitle', 'toolsSectionTitle',
+          'updatedAt', 'updatedBy'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Admin registry (PII-protected, strictly admin-only)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin() && resource.data.role == 'admin';
+
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role']);
+
+      allow delete: if isAdmin() && isValidId(adminUid) && request.auth.uid != adminUid;
+    }
+  }
+}
