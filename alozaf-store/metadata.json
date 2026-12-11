@@ -1,6 +1,0 @@
-{
-  "name": "Alozaf Store",
-  "description": "A curated digital app store for discovering standout games and productivity tools, complete with a protected admin studio for live catalog and storefront customization.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
